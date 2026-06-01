@@ -22,6 +22,10 @@ curl -F "file=@./file.txt" https://transfer.sixtyfive.me/
 
 # Access shortened URL (redirects to full URL)
 curl -L https://transfer.sixtyfive.me/x0pe
+
+# Inline serving (preserves original Content-Type, e.g. renders HTML in-browser)
+# WARNING: bypasses transfer.sh's XSS protection. Only enable for trusted content.
+curl https://transfer.sixtyfive.me/x0pe/inline
 ```
 
 ## Configuration

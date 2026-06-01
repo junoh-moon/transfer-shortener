@@ -21,6 +21,7 @@ type ResolveShortURLUseCase interface {
 type BackendProxy interface {
 	ProxyUpload(w http.ResponseWriter, r *http.Request) (string, error)
 	ProxyGet(w http.ResponseWriter, r *http.Request)
+	ProxyInline(w http.ResponseWriter, r *http.Request, fullURL string)
 }
 
 type Handler struct {
@@ -80,6 +81,17 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/")
+
+	// Inline serving: /<short-token>/inline serves the file with
+	// Content-Disposition: inline so browsers render HTML instead of downloading.
+	if token, ok := strings.CutSuffix(path, "/inline"); ok && !strings.Contains(token, "/") {
+		if fullURL, err := h.resolveUC.Execute(r.Context(), token); err == nil {
+			h.proxy.ProxyInline(w, r, fullURL)
+			return
+		}
+		// First segment is not a short token; fall through to normal proxy
+		// (covers the unlikely case of a backend file literally named "inline").
+	}
 
 	// If path contains slash (e.g., "abc12/file.txt"), proxy to backend
 	if strings.Contains(path, "/") {

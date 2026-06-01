@@ -39,6 +39,7 @@ func (m *mockResolveShortURL) Execute(ctx context.Context, token string) (string
 type mockBackendProxy struct {
 	proxyUploadFunc func(w http.ResponseWriter, r *http.Request) (string, error)
 	proxyGetFunc    func(w http.ResponseWriter, r *http.Request)
+	proxyInlineFunc func(w http.ResponseWriter, r *http.Request, fullURL string)
 }
 
 func (m *mockBackendProxy) ProxyUpload(w http.ResponseWriter, r *http.Request) (string, error) {
@@ -51,6 +52,12 @@ func (m *mockBackendProxy) ProxyUpload(w http.ResponseWriter, r *http.Request) (
 func (m *mockBackendProxy) ProxyGet(w http.ResponseWriter, r *http.Request) {
 	if m.proxyGetFunc != nil {
 		m.proxyGetFunc(w, r)
+	}
+}
+
+func (m *mockBackendProxy) ProxyInline(w http.ResponseWriter, r *http.Request, fullURL string) {
+	if m.proxyInlineFunc != nil {
+		m.proxyInlineFunc(w, r, fullURL)
 	}
 }
 
@@ -246,6 +253,79 @@ func TestHandler_FullPath_ProxiesToBackend(t *testing.T) {
 	body, _ := io.ReadAll(rec.Body)
 	if string(body) != "file content from backend" {
 		t.Errorf("expected body from backend, got %q", string(body))
+	}
+}
+
+func TestHandler_Inline_Success(t *testing.T) {
+	fullURL := "https://transfer.sixtyfive.me/abc12xyz/wedding-report.html"
+
+	createUC := &mockCreateShortURL{}
+	resolveUC := &mockResolveShortURL{
+		executeFunc: func(ctx context.Context, token string) (string, error) {
+			if token == "NoDS" {
+				return fullURL, nil
+			}
+			return "", errors.New("not found")
+		},
+	}
+
+	var inlineFullURL string
+	proxy := &mockBackendProxy{
+		proxyInlineFunc: func(w http.ResponseWriter, r *http.Request, fu string) {
+			inlineFullURL = fu
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("<html>ok</html>"))
+		},
+	}
+
+	h := handler.NewHandler(createUC, resolveUC, proxy, "https://transfer.sixtyfive.me")
+
+	req := httptest.NewRequest(http.MethodGet, "/NoDS/inline", nil)
+	rec := httptest.NewRecorder()
+
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected status 200, got %d", rec.Code)
+	}
+	if inlineFullURL != fullURL {
+		t.Errorf("expected ProxyInline called with %q, got %q", fullURL, inlineFullURL)
+	}
+}
+
+func TestHandler_Inline_UnknownToken_FallsThroughToProxy(t *testing.T) {
+	// If the first segment is not a known short token, /<x>/inline
+	// should fall through to the regular backend proxy.
+	createUC := &mockCreateShortURL{}
+	resolveUC := &mockResolveShortURL{
+		executeFunc: func(ctx context.Context, token string) (string, error) {
+			return "", errors.New("not found")
+		},
+	}
+
+	var proxyGetCalled, proxyInlineCalled bool
+	proxy := &mockBackendProxy{
+		proxyGetFunc: func(w http.ResponseWriter, r *http.Request) {
+			proxyGetCalled = true
+			w.WriteHeader(http.StatusOK)
+		},
+		proxyInlineFunc: func(w http.ResponseWriter, r *http.Request, fu string) {
+			proxyInlineCalled = true
+		},
+	}
+
+	h := handler.NewHandler(createUC, resolveUC, proxy, "https://transfer.sixtyfive.me")
+
+	req := httptest.NewRequest(http.MethodGet, "/abc12xyz/inline", nil)
+	rec := httptest.NewRecorder()
+
+	h.ServeHTTP(rec, req)
+
+	if proxyInlineCalled {
+		t.Error("ProxyInline must not be called when token doesn't resolve")
+	}
+	if !proxyGetCalled {
+		t.Error("expected ProxyGet to be called as fallback")
 	}
 }
 
