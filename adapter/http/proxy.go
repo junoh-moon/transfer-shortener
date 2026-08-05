@@ -61,6 +61,17 @@ func (p *TransferProxy) ProxyUpload(w http.ResponseWriter, r *http.Request) (str
 
 	// Transform internal backend URL to public URL
 	publicParsed, _ := url.Parse(p.publicURL)
+
+	// Forward the deletion URL rewritten to the public host; the web
+	// frontend dereferences this header unconditionally after upload.
+	if deleteURL := resp.Header.Get("X-Url-Delete"); deleteURL != "" {
+		if parsed, err := url.Parse(deleteURL); err == nil {
+			parsed.Scheme = publicParsed.Scheme
+			parsed.Host = publicParsed.Host
+			w.Header().Set("X-Url-Delete", parsed.String())
+		}
+	}
+
 	returnedURL, err := url.Parse(strings.TrimSpace(string(body)))
 	if err != nil {
 		return "", err
@@ -133,7 +144,7 @@ func (p *TransferProxy) ProxyInline(w http.ResponseWriter, r *http.Request, full
 func (p *TransferProxy) ProxyGet(w http.ResponseWriter, r *http.Request) {
 	targetURL := p.backendURL + r.URL.Path
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, r.Body)
 	if err != nil {
 		http.Error(w, "Internal error", http.StatusInternalServerError)
 		return

@@ -547,7 +547,7 @@ func TestHandler_MethodNotAllowed(t *testing.T) {
 
 	h := handler.NewHandler(createUC, resolveUC, proxy, "https://transfer.sixtyfive.me")
 
-	methods := []string{http.MethodDelete, http.MethodPatch, http.MethodOptions}
+	methods := []string{http.MethodPatch, http.MethodOptions}
 
 	for _, method := range methods {
 		t.Run(method, func(t *testing.T) {
@@ -592,6 +592,118 @@ func TestTransferProxy_ProxyUpload_Success(t *testing.T) {
 	expected := "https://transfer.sixtyfive.me/abc12/file.txt"
 	if fullURL != expected {
 		t.Errorf("expected %s, got %s", expected, fullURL)
+	}
+}
+
+func TestTransferProxy_ProxyUpload_ForwardsDeleteHeader(t *testing.T) {
+	// The web frontend crashes if X-Url-Delete is missing:
+	// main.js does getResponseHeader("X-Url-Delete").split("/") unconditionally.
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Url-Delete", "http://backend:5327/abc12/file.txt/tokenXYZ")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("http://backend:5327/abc12/file.txt\n"))
+	}))
+	defer backend.Close()
+
+	proxy := handler.NewTransferProxy(backend.URL, "https://transfer.sixtyfive.me")
+
+	req := httptest.NewRequest(http.MethodPut, "/file.txt", strings.NewReader("file content"))
+	rec := httptest.NewRecorder()
+
+	_, err := proxy.ProxyUpload(rec, req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := "https://transfer.sixtyfive.me/abc12/file.txt/tokenXYZ"
+	if got := rec.Header().Get("X-Url-Delete"); got != expected {
+		t.Errorf("expected X-Url-Delete %q, got %q", expected, got)
+	}
+}
+
+func TestHandler_Upload_ResponseIncludesDeleteHeader(t *testing.T) {
+	// End-to-end: browser PUT through handler + real proxy must keep
+	// the X-Url-Delete header alongside the short URL body.
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Url-Delete", "http://backend:5327/abc12/file.txt/tokenXYZ")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("http://backend:5327/abc12/file.txt\n"))
+	}))
+	defer backend.Close()
+
+	createUC := &mockCreateShortURL{
+		executeFunc: func(ctx context.Context, fullURL string) (*entity.ShortURL, error) {
+			return &entity.ShortURL{Token: "xyz1", FullURL: fullURL, CreatedAt: time.Now()}, nil
+		},
+	}
+	resolveUC := &mockResolveShortURL{}
+	proxy := handler.NewTransferProxy(backend.URL, "https://transfer.sixtyfive.me")
+
+	h := handler.NewHandler(createUC, resolveUC, proxy, "https://transfer.sixtyfive.me")
+
+	req := httptest.NewRequest(http.MethodPut, "/file.txt", strings.NewReader("file content"))
+	rec := httptest.NewRecorder()
+
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected status 200, got %d", rec.Code)
+	}
+	expectedHeader := "https://transfer.sixtyfive.me/abc12/file.txt/tokenXYZ"
+	if got := rec.Header().Get("X-Url-Delete"); got != expectedHeader {
+		t.Errorf("expected X-Url-Delete %q, got %q", expectedHeader, got)
+	}
+	body, _ := io.ReadAll(rec.Body)
+	if string(body) != "https://transfer.sixtyfive.me/xyz1\n" {
+		t.Errorf("expected short URL body, got %q", string(body))
+	}
+}
+
+func TestHandler_Delete_ProxiesToBackend(t *testing.T) {
+	// DELETE /<token>/<filename>/<delete-token> (from X-Url-Delete) must be
+	// passed through to the backend, not rejected with 405.
+	createUC := &mockCreateShortURL{}
+	resolveUC := &mockResolveShortURL{}
+
+	var proxiedMethod string
+	proxy := &mockBackendProxy{
+		proxyGetFunc: func(w http.ResponseWriter, r *http.Request) {
+			proxiedMethod = r.Method
+			w.WriteHeader(http.StatusOK)
+		},
+	}
+
+	h := handler.NewHandler(createUC, resolveUC, proxy, "https://transfer.sixtyfive.me")
+
+	req := httptest.NewRequest(http.MethodDelete, "/abc12/file.txt/tokenXYZ", nil)
+	rec := httptest.NewRecorder()
+
+	h.ServeHTTP(rec, req)
+
+	if proxiedMethod != http.MethodDelete {
+		t.Errorf("expected DELETE proxied to backend, got %q (status %d)", proxiedMethod, rec.Code)
+	}
+}
+
+func TestTransferProxy_Passthrough_PreservesMethod(t *testing.T) {
+	// ProxyGet acts as a generic passthrough: it must forward the
+	// original request method (needed for DELETE of uploads).
+	var receivedMethod string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedMethod = r.Method
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	proxy := handler.NewTransferProxy(backend.URL, "https://transfer.sixtyfive.me")
+
+	req := httptest.NewRequest(http.MethodDelete, "/abc12/file.txt/tokenXYZ", nil)
+	rec := httptest.NewRecorder()
+
+	proxy.ProxyGet(rec, req)
+
+	if receivedMethod != http.MethodDelete {
+		t.Errorf("expected backend to receive DELETE, got %q", receivedMethod)
 	}
 }
 

@@ -55,6 +55,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleIndex(w, r)
 	case r.Method == http.MethodGet:
 		h.handleGet(w, r)
+	case r.Method == http.MethodDelete:
+		// Deletion URLs (X-Url-Delete) point at backend paths; pass through.
+		h.proxy.ProxyGet(w, r)
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -70,6 +73,7 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 	shortURL, err := h.createUC.Execute(r.Context(), fullURL)
 	if err != nil {
+		log.Printf("create short URL error: %v", err)
 		http.Error(w, "Failed to create short URL", http.StatusInternalServerError)
 		return
 	}
