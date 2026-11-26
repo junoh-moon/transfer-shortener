@@ -1,6 +1,6 @@
 module transfer-shortener
 
-go 1.24.0
+go 1.27.4
 
 require modernc.org/sqlite v1.44.3
 
